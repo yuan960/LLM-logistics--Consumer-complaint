@@ -1,0 +1,18 @@
+在1张 A100（80GB） GPU 上完成了监督微调（SFT）、奖励模型训练（RM）以及基于 PPO 的强化学习（RLHF）全过程。单卡条件下 batch size、梯度累积步数及参数更新策略设置如下：
+1. 监督微调（SFT）阶段
+SFT 使用39万条真实物流投诉数据对 Qwen1.5-1.8B 进行LoRA/PEFT参数高效微调。单卡训练显存有限，通过梯度累积提高有效 batch size。
+LoRA 配置：Rank（r）：16；LoRA α：32；Dropout：0.05；注入模块：q_proj, k_proj, v_proj, o_proj；Bias：none
+SFT 训练超参数
+训练样本量：390,000；Max sequence length=512；Batch size（per step）：2；Gradient accumulation：32；Effective batch size：64；学习率（LoRA-only）：2e-4；Warmup ratio：0.03；Epoch 数：1；训练步数：约 6250 steps；训练时长（单卡）：约 20–26 小时。
+2. 奖励模型训练（Reward Model）阶段
+奖励模型使用 10 万条“偏好对”（chosen/rejected 对）奖励模型训练，模型主干仍为 Qwen1.5-1.8B，并在最后添加线性头对表征进行打分。
+奖励模型结构：Backbone：Qwen1.5-1.8B（冻结底层部分层以稳定训练）；Reward head：Linear(hidden_dim → 1)；Pooling：最后一个有效 token；Loss：pairwise ranking loss
+RM 超参数
+训练样本量：100,000 偏好对；Max length：512；Batch size（per step）：1；Gradient accumulation：32；Effective batch size：32；学习率：1e-5；Warmup ratio：0.06；Weight decay：0.01；训练步数：约3125 steps；训练时长（单卡）：约6-8小时。
+3. 强化学习阶段（PPO）
+RLHF 阶段基于 10 万条真实投诉 prompt 进行在线采样与策略优化。在单卡条件下，我们用分批 rollouts + 小 batch + 大梯度累积的方式确保可运行性。
+Rollout 设置
+Prompt 数量：100,000；每次 PPO update 的 rollouts：64 prompts；生成长度：64；PPO 总 update 数：约 1600 updates；（共覆盖全部 prompts 的多轮采样，等价于 PPO 中 8~10 个 full epochs）
+PPO 超参数
+Policy learning rate：2e-6；Value learning rate：5e-6；Batch size（per step）：1；Gradient accumulation：64；Effective batch size：64；Clip range：0.2；γ：0.99；λ：0.95；PPO epoch per update：4；Mini-batch size：64（通过梯度累积模拟）；Value loss coef：0.5；KL约束：target_kl = 0.05；Reward clip：[-5, 5]；Reference model：SFT 模型（冻结）；训练时长约24–30小时
+总结：我们在单卡 A100（80GB）环境下完成了 SFT、奖励模型训练和 PPO 强化学习三个阶段。SFT 采用40万条投诉样本，以 LoRA（r=16，α=32，dropout=0.05）对 Qwen1.5-1.8B 进行参数高效微调，最大长度为 512，通过梯度累积将有效 batch size 调整至 64，总计训练约 3.1k 步。奖励模型基于 10 万条偏好对训练，由共享骨干网络与线性标量头组成，同样以有效 batch size=32、约 3.1k 步完成训练。PPO 阶段在10万条 prompt 上执行强化学习，主要超参数包括 clip=0.2、γ=0.99、λ=0.95、policy_lr=2e-6、value_lr=5e-6、target_kl=0.05，共进行了约 1.6k 次策略更新，以构建最终的基于人类反馈的意图识别模型。
